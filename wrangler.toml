@@ -1,4 +1,4 @@
-name = "curtains-pro"
+﻿name = "curtains-pro"
 main = "src/worker.js"
 compatibility_date = "2026-12-15"
 workers_dev = true
@@ -12,9 +12,10 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "curtains-pro-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "78424726-da72-4f2b-a244-d2589535eb8a"
 migrations_dir = "migrations"
 
 [vars]
-APP_NAME = "برنامج الستائر الذكي"
+APP_NAME = "Ø¨Ø±Ù†Ø§Ù…Ø¬ Ø§Ù„Ø³ØªØ§Ø¦Ø± Ø§Ù„Ø°ÙƒÙŠ"
 SESSION_TTL_SECONDS = "43200"
+
