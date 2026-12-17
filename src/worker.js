@@ -73,7 +73,7 @@ function licenseFor(tenant) {
   const subscriptionExpiry = tenant.subscription_expires_at ? Date.parse(tenant.subscription_expires_at) : 0;
   const lifetime = type === 'LIFETIME' || Boolean(tenant.activated_at);
   const subscriptionActive = type === 'SUBSCRIPTION' && subscriptionExpiry > Date.now();
-  const remaining = lifetime ? -1 : (subscriptionActive ? Math.ceil((subscriptionExpiry - Date.now()) / 86400000) : Math.max(0, days - elapsed));
+  const remaining = lifetime ? -1 : (type === 'SUBSCRIPTION' ? (subscriptionActive ? Math.ceil((subscriptionExpiry - Date.now()) / 86400000) : 0) : Math.max(0, days - elapsed));
   const activated = lifetime || subscriptionActive;
   return {
     machineCode: 'CLOUD-' + String(tenant.store_code || '').toUpperCase(),
@@ -202,6 +202,62 @@ async function api(request, env, url) {
   }
 
   if (path === '/api/tenants/list' && request.method === 'GET') return json({ ok: false, error: 'قائمة المعارض غير متاحة للعامة.' }, 403);
+
+  if (path === '/api/branches' && request.method === 'GET') {
+    const tenant = await currentTenant(request, env);
+    if (!tenant) return json({ ok: false, error: 'جلسة الدخول غير صالحة.' }, 401);
+    const rows = await env.DB.prepare('SELECT branch_code,branch_name,address,phone,status,is_main,created_at FROM branches WHERE tenant_id=? ORDER BY is_main DESC,branch_name').bind(tenant.id).all();
+    return json({ ok: true, currentBranch: tenant.branch_code, branches: rows.results || [] });
+  }
+
+  if (path === '/api/branches' && request.method === 'POST') {
+    const tenant = await currentTenant(request, env);
+    if (!tenant) return json({ ok: false, error: 'جلسة الدخول غير صالحة.' }, 401);
+    let b; try { b = await bodyJson(request); } catch (e) { return json({ ok: false, error: e.message }, 400); }
+    const branchName = String(b.branchName || '').trim();
+    const branchCode = cleanCode(b.branchCode || '');
+    if (!branchName || branchCode.length < 2 || branchCode === 'main') return json({ ok: false, error: 'أدخل اسم الفرع وكوداً من حرفين على الأقل.' }, 400);
+    const lic = await env.DB.prepare('SELECT max_branches,license_type,subscription_expires_at,activated_at,trial_started_at,trial_days,created_at,store_code,plan_code FROM tenants WHERE id=?').bind(tenant.id).first();
+    const count = await env.DB.prepare('SELECT COUNT(*) AS total FROM branches WHERE tenant_id=?').bind(tenant.id).first();
+    if (Number(count?.total || 0) >= Number(lic?.max_branches || 1)) return json({ ok: false, error: 'وصلت إلى الحد الأقصى لعدد الفروع في ترخيصك.' }, 403);
+    const exists = await env.DB.prepare('SELECT id FROM branches WHERE tenant_id=? AND branch_code=?').bind(tenant.id,branchCode).first();
+    if (exists) return json({ ok: false, error: 'كود الفرع مستخدم بالفعل.' }, 409);
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const data = seedData(branchName);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO branches(id,tenant_id,branch_code,branch_name,address,phone,status,is_main,created_at) VALUES(?,?,?,?,?,?,'ACTIVE',0,?)").bind(id,tenant.id,branchCode,branchName,String(b.address || '').trim(),String(b.phone || '').trim(),now),
+      env.DB.prepare('INSERT INTO branch_data(tenant_id,branch_id,data_json,revision,updated_at) VALUES(?,?,?,1,?)').bind(tenant.id,id,JSON.stringify(data),now)
+    ]);
+    return json({ ok: true, branch: { code: branchCode, name: branchName }, message: 'تم إنشاء الفرع بنجاح.' }, 201);
+  }
+
+  if (path === '/api/branches/switch' && request.method === 'POST') {
+    const tenant = await currentTenant(request, env);
+    if (!tenant) return json({ ok: false, error: 'جلسة الدخول غير صالحة.' }, 401);
+    let b; try { b = await bodyJson(request); } catch (e) { return json({ ok: false, error: e.message }, 400); }
+    const code = cleanCode(b.branchCode || '');
+    const branch = await env.DB.prepare("SELECT id,branch_code,branch_name FROM branches WHERE tenant_id=? AND branch_code=? AND status='ACTIVE'").bind(tenant.id,code).first();
+    if (!branch) return json({ ok: false, error: 'الفرع غير موجود أو غير نشط.' }, 404);
+    const session = await issueSession(env,tenant.id,branch.id);
+    return json({ ok: true, sessionToken: session.token, expiresIn: session.expiresIn, branch: { code: branch.branch_code, name: branch.branch_name } });
+  }
+
+  if (path === '/api/admin/license' && request.method === 'POST') {
+    if (!env.ADMIN_SECRET) return json({ ok: false, error: 'إعداد مفتاح إدارة النظام مطلوب على الخادم.' }, 503);
+    const supplied = request.headers.get('X-Admin-Key') || '';
+    if (supplied.length !== env.ADMIN_SECRET.length || supplied !== env.ADMIN_SECRET) return json({ ok: false, error: 'غير مصرح.' }, 401);
+    let b; try { b = await bodyJson(request); } catch (e) { return json({ ok: false, error: e.message }, 400); }
+    const code = cleanCode(b.storeCode || '');
+    const type = String(b.licenseType || '').toUpperCase();
+    const maxBranches = Math.max(1,Math.min(500,Number(b.maxBranches || 1)));
+    if (!code || !['LIFETIME','SUBSCRIPTION','TRIAL'].includes(type)) return json({ ok: false, error: 'بيانات الترخيص غير صحيحة.' }, 400);
+    if (type === 'SUBSCRIPTION' && (!b.expiresAt || !Number.isFinite(Date.parse(b.expiresAt)))) return json({ ok: false, error: 'تاريخ انتهاء الاشتراك مطلوب.' }, 400);
+    const result = await env.DB.prepare('UPDATE tenants SET license_type=?,plan_code=?,subscription_started_at=?,subscription_expires_at=?,max_branches=?,activated_at=? WHERE store_code=?')
+      .bind(type,String(b.planCode || 'custom').slice(0,40),type === 'SUBSCRIPTION' ? new Date().toISOString() : null,type === 'SUBSCRIPTION' ? new Date(b.expiresAt).toISOString() : null,maxBranches,type === 'LIFETIME' ? new Date().toISOString() : null,code).run();
+    if (!result.meta.changes) return json({ ok: false, error: 'العميل غير موجود.' }, 404);
+    return json({ ok: true, message: 'تم تحديث الترخيص.', licenseType: type, maxBranches });
+  }
 
   if (path === '/api/data' && request.method === 'GET') {
     const tenant = await currentTenant(request, env);
