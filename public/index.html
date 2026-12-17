@@ -631,7 +631,23 @@
       header #header-gmail-text { font-size: 10px !important; }
       #bottom-nav { font-size: 10px !important; }
     }
-  </style>
+  
+    /* دفتر اليومية: عرض بطاقات مريح للموبايل */
+    .journal-mobile-cards { display: none; }
+    .journal-control { min-height: 44px; max-width: 100%; }
+    .journal-entry-card { min-width: 0; overflow-wrap: anywhere; }
+    .journal-entry-card time { text-align: left; }
+    @media (max-width: 639px) {
+      #reports-panel-journal { padding: 12px !important; margin-bottom: 12px; }
+      #reports-panel-journal .journal-desktop-table { display: none !important; }
+      #reports-panel-journal .journal-mobile-cards { display: grid; grid-template-columns: minmax(0,1fr); gap: 9px; }
+      #reports-panel-journal .journal-date-filters { gap: 8px; }
+      #reports-panel-journal .journal-control { font-size: 16px; }
+      #reports-panel-journal .journal-entry-card { padding: 12px; border-radius: 14px; }
+      #reports-panel-journal .journal-type { white-space: normal; max-width: 62%; line-height: 1.5; }
+      #reports-panel-journal .journal-entry-card p { overflow-wrap: anywhere; }
+    }
+</style>
 </head>
 
 <body class="h-full antialiased">
@@ -1385,25 +1401,30 @@
             </div>
           </div>
 
-          <div id="reports-panel-journal" class="hidden card-surface p-4 rounded-2xl space-y-3">
+          <div id="reports-panel-journal" class="hidden card-surface p-3 sm:p-4 rounded-2xl space-y-3">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h3 class="font-extrabold text-sm text-main">سجل القيود والحركات المالية</h3>
-              <input type="text" id="journal-search" oninput="debounced_renderJournalList()" placeholder="بحث في البيان أو الحساب..." class="px-3 py-1.5 rounded-xl text-xs w-full sm:w-64">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="font-extrabold text-sm text-main">سجل القيود والحركات المالية</h3>
+                <span id="journal-results-count" class="badge-pill elevated-surface text-sub">0 حركة</span>
+              </div>
+              <input type="search" id="journal-search" oninput="debounced_renderJournalList()" placeholder="ابحث في البيان أو الحساب..." aria-label="البحث في اليومية" class="journal-control px-3 py-2 rounded-xl text-xs w-full sm:w-64">
             </div>
-            <div class="overflow-x-auto">
+            <div class="grid grid-cols-2 gap-2 journal-date-filters">
+              <label class="text-xs text-sub font-bold">من تاريخ<input type="date" id="journal-date-from" onchange="renderJournalList()" class="journal-control mt-1 px-2 py-2 rounded-xl w-full"></label>
+              <label class="text-xs text-sub font-bold">إلى تاريخ<input type="date" id="journal-date-to" onchange="renderJournalList()" class="journal-control mt-1 px-2 py-2 rounded-xl w-full"></label>
+            </div>
+            <div class="flex justify-end">
+              <button type="button" onclick="clearJournalFilters()" class="text-xs font-bold text-brand-500 px-3 py-2 rounded-lg elevated-surface">مسح البحث والتاريخ</button>
+            </div>
+            <div class="overflow-x-auto journal-desktop-table">
               <table class="w-full text-right text-xs">
                 <thead class="elevated-surface text-sub border-b border-soft">
-                  <tr>
-                    <th class="p-2.5">التاريخ والوقت</th>
-                    <th class="p-2.5">نوع الحركة</th>
-                    <th class="p-2.5">البيان</th>
-                    <th class="p-2.5">المبلغ</th>
-                    <th class="p-2.5">الحساب</th>
-                  </tr>
+                  <tr><th class="p-2.5">التاريخ والوقت</th><th class="p-2.5">نوع الحركة</th><th class="p-2.5">البيان</th><th class="p-2.5">المبلغ</th><th class="p-2.5">الحساب</th></tr>
                 </thead>
                 <tbody id="journal-tbody" class="divide-y divide-soft"></tbody>
               </table>
             </div>
+            <div id="journal-mobile-cards" class="journal-mobile-cards space-y-2" aria-live="polite"></div>
           </div>
         </section>
 
@@ -5759,12 +5780,36 @@
       box.innerHTML = `<svg viewBox="0 0 ${w} ${h}" class="w-full h-full text-main" role="img" aria-label="الرسم البياني للأرباح">${grid}${svgBars}</svg>`;
     }
 
+    function clearJournalFilters() {
+      ['journal-search','journal-date-from','journal-date-to'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      renderJournalList();
+    }
+
     function renderJournalList() {
       const tbody = document.getElementById('journal-tbody');
+      const mobile = document.getElementById('journal-mobile-cards');
+      if (!tbody || !mobile) return;
       const q = (document.getElementById('journal-search')?.value || '').toLowerCase().trim();
-      const list = (appDb.journal || []).filter(j => (j.description||'').toLowerCase().includes(q) || (j.type||'').toLowerCase().includes(q) || (j.account||'').toLowerCase().includes(q));
+      const from = document.getElementById('journal-date-from')?.value || '';
+      const to = document.getElementById('journal-date-to')?.value || '';
+      const dateKey = value => {
+        const d = new Date(value);
+        if (Number.isNaN(d.getTime())) return '';
+        return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+      };
+      const list = (appDb.journal || []).filter(j => {
+        const matchesText = (j.description||'').toLowerCase().includes(q) || (j.type||'').toLowerCase().includes(q) || (j.account||'').toLowerCase().includes(q);
+        const day = dateKey(j.date);
+        return matchesText && (!from || (day && day >= from)) && (!to || (day && day <= to));
+      });
+      const count = document.getElementById('journal-results-count');
+      if (count) count.textContent = list.length.toLocaleString('ar-EG') + ' حركة';
       if (list.length === 0) {
         tbody.innerHTML = `<tr><td colspan="5" class="p-6 text-center text-sub">لا توجد قيود مطابقة</td></tr>`;
+        mobile.innerHTML = `<div class="journal-empty elevated-surface rounded-xl p-5 text-center text-sub text-sm">لا توجد حركات مطابقة للبحث أو الفترة المحددة</div>`;
         return;
       }
       tbody.innerHTML = list.map(j => `
@@ -5772,9 +5817,22 @@
           <td class="p-2.5 text-sub text-[11px]">${new Date(j.date).toLocaleString('ar-EG')}</td>
           <td class="p-2.5"><span class="badge-pill elevated-surface text-main">${escHtml(j.type)}</span></td>
           <td class="p-2.5 font-bold text-main">${escHtml(j.description)}</td>
-          <td class="p-2.5 font-black text-brand-500">${Number(j.amount || 0).toLocaleString()} ج.م</td>
+          <td class="p-2.5 font-black text-brand-500">${Number(j.amount || 0).toLocaleString('ar-EG')} ج.م</td>
           <td class="p-2.5 text-sub">${escHtml(j.account)}</td>
         </tr>
+      `).join('');
+      mobile.innerHTML = list.map(j => `
+        <article class="journal-entry-card card-surface rounded-xl p-3 space-y-2">
+          <div class="flex items-start justify-between gap-2">
+            <span class="badge-pill elevated-surface text-main journal-type">${escHtml(j.type || 'حركة مالية')}</span>
+            <time class="text-[11px] text-sub shrink-0">${new Date(j.date).toLocaleString('ar-EG')}</time>
+          </div>
+          <p class="font-bold text-main text-sm leading-relaxed break-words">${escHtml(j.description || '-')}</p>
+          <div class="flex items-center justify-between gap-2 border-t border-soft pt-2">
+            <span class="text-xs text-sub">الحساب: ${escHtml(j.account || '-')}</span>
+            <strong class="text-brand-500 text-sm whitespace-nowrap">${Number(j.amount || 0).toLocaleString('ar-EG')} ج.م</strong>
+          </div>
+        </article>
       `).join('');
     }
 
