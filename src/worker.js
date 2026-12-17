@@ -218,6 +218,7 @@ async function api(request, env, url) {
     const branchCode = cleanCode(b.branchCode || '');
     if (!branchName || branchCode.length < 2 || branchCode === 'main') return json({ ok: false, error: 'أدخل اسم الفرع وكوداً من حرفين على الأقل.' }, 400);
     const lic = await env.DB.prepare('SELECT max_branches,license_type,subscription_expires_at,activated_at,trial_started_at,trial_days,created_at,store_code,plan_code FROM tenants WHERE id=?').bind(tenant.id).first();
+    if (licenseFor(lic).isLocked) return json({ ok: false, error: 'الترخيص منتهي. جدد الاشتراك أو فعّل ترخيص مدى الحياة لإضافة فروع.' }, 403);
     const count = await env.DB.prepare('SELECT COUNT(*) AS total FROM branches WHERE tenant_id=?').bind(tenant.id).first();
     if (Number(count?.total || 0) >= Number(lic?.max_branches || 1)) return json({ ok: false, error: 'وصلت إلى الحد الأقصى لعدد الفروع في ترخيصك.' }, 403);
     const exists = await env.DB.prepare('SELECT id FROM branches WHERE tenant_id=? AND branch_code=?').bind(tenant.id,branchCode).first();
