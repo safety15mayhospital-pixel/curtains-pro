@@ -541,6 +541,25 @@
       .md\:block { display: block !important; }
     }
 
+
+    /* Compact mobile icons and icon-only controls */
+    @media (max-width: 639px) {
+      #bottom-nav svg, #bottom-nav i,
+      #mobile-drawer-nav svg, #mobile-drawer-nav i {
+        width: 17px !important;
+        height: 17px !important;
+        min-width: 17px !important;
+        min-height: 17px !important;
+      }
+      #bottom-nav button { gap: 4px !important; }
+      #mobile-drawer-nav .nav-item { gap: 9px !important; }
+      button svg, button i, [role="button"] svg, [role="button"] i {
+        flex-shrink: 0;
+      }
+      .icon, .lucide { max-width: 20px; max-height: 20px; }
+      header svg, header i { width: 18px !important; height: 18px !important; }
+    }
+
     /* Mobile full-feature usability pass: keep every permitted module reachable */
     @media (max-width: 639px) {
       body, .no-print, main, main > section { min-width: 0 !important; }
