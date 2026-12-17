@@ -244,6 +244,16 @@ async function api(request, env, url) {
     return json({ ok: true, sessionToken: session.token, expiresIn: session.expiresIn, branch: { code: branch.branch_code, name: branch.branch_name } });
   }
 
+  if (path === '/api/admin/tenants' && request.method === 'GET') {
+    if (!env.ADMIN_SECRET) return json({ ok: false, error: 'إعداد مفتاح إدارة النظام مطلوب على الخادم.' }, 503);
+    const supplied = request.headers.get('X-Admin-Key') || '';
+    if (supplied.length !== env.ADMIN_SECRET.length || supplied !== env.ADMIN_SECRET) return json({ ok: false, error: 'غير مصرح.' }, 401);
+    const rows = await env.DB.prepare(`SELECT t.store_code,t.store_name,t.owner_name,t.phone,t.status,t.license_type,t.plan_code,t.subscription_expires_at,t.max_branches,t.created_at,
+      (SELECT COUNT(*) FROM branches b WHERE b.tenant_id=t.id AND b.status='ACTIVE') AS branch_count
+      FROM tenants t ORDER BY t.created_at DESC LIMIT 500`).all();
+    return json({ ok: true, tenants: rows.results || [] });
+  }
+
   if (path === '/api/admin/license' && request.method === 'POST') {
     if (!env.ADMIN_SECRET) return json({ ok: false, error: 'إعداد مفتاح إدارة النظام مطلوب على الخادم.' }, 503);
     const supplied = request.headers.get('X-Admin-Key') || '';
