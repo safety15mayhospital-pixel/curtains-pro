@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>إدارة عملاء Curtains Pro</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e5edf7;font-family:Tahoma,Arial,sans-serif;padding:22px}
+main{max-width:1100px;margin:auto}.panel{background:#131f30;border:1px solid #26384d;border-radius:16px;padding:18px;margin:14px 0}
+h1{font-size:24px;margin:4px 0 8px}h2{font-size:18px;margin:0 0 14px}.muted{color:#9db0c5;font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+label{display:block;font-size:13px;color:#b9c9da;margin-bottom:6px}input,select{width:100%;padding:11px;border-radius:9px;border:1px solid #344a63;background:#0d1726;color:#fff;font:inherit}
+button{border:0;border-radius:9px;padding:11px 16px;background:#059669;color:white;font-weight:bold;cursor:pointer;margin:4px 0}
+button.secondary{background:#334155}button:disabled{opacity:.5;cursor:wait}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.status{margin:10px 0;color:#fbbf24;min-height:22px}
+.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;min-width:680px}th,td{padding:10px;border-bottom:1px solid #29394c;text-align:right;font-size:13px}th{color:#a9bfd4}
+.pill{background:#183e35;color:#86efac;border-radius:99px;padding:3px 8px;font-size:11px}
+</style>
+</head>
+<body><main>
+<h1>لوحة إدارة عملاء Curtains Pro</h1>
+<div class="muted">إدارة الشركات والفروع وتراخيص الشراء مدى الحياة والاشتراكات الشهرية أو السنوية.</div>
+<section class="panel">
+<h2>دخول إدارة النظام</h2>
+<div class="grid"><div><label for="admin-key">مفتاح الإدارة السري</label><input id="admin-key" type="password" autocomplete="current-password" placeholder="أدخل مفتاح الإدارة"></div></div>
+<div class="actions"><button id="connect">دخول وعرض العملاء</button><button class="secondary" id="forget">مسح المفتاح من الجلسة</button></div>
+<div id="status" class="status" role="status"></div>
+</section>
+<section class="panel">
+<h2>تفعيل أو تجديد ترخيص عميل</h2>
+<div class="grid">
+<div><label for="store-code">كود الشركة</label><input id="store-code" placeholder="مثال: alfath01"></div>
+<div><label for="license-type">نوع الترخيص</label><select id="license-type"><option value="LIFETIME">شراء مدى الحياة</option><option value="SUBSCRIPTION">اشتراك شهري / سنوي</option><option value="TRIAL">نسخة تجريبية</option></select></div>
+<div><label for="plan-code">اسم الباقة</label><select id="plan-code"><option value="starter">Starter</option><option value="business">Business</option><option value="enterprise">Enterprise</option><option value="custom">Custom</option></select></div>
+<div><label for="expires-at">تاريخ انتهاء الاشتراك (للاشتراك فقط)</label><input id="expires-at" type="date"></div>
+<div><label for="max-branches">أقصى عدد فروع</label><input id="max-branches" type="number" min="1" max="500" value="1"></div>
+</div>
+<div class="actions"><button id="save-license">حفظ الترخيص</button><button class="secondary" id="refresh">تحديث قائمة العملاء</button></div>
+</section>
+<section class="panel">
+<h2>العملاء المسجلون</h2>
+<div class="table-wrap"><table><thead><tr><th>الشركة</th><th>الكود</th><th>الهاتف</th><th>الترخيص</th><th>الفروع</th><th>الحد</th><th>اختيار</th></tr></thead><tbody id="tenants"><tr><td colspan="7" class="muted">سجّل الدخول لعرض العملاء.</td></tr></tbody></table></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const key=()=>($('admin-key').value||'').trim();
+const status=m=>{$('status').textContent=m||''};
+async function api(path,options={}){const headers={...(options.headers||{}),'X-Admin-Key':key()};const r=await fetch(path,{...options,headers});const j=await r.json().catch(()=>({ok:false,error:'استجابة غير مفهومة'}));if(!r.ok||!j.ok)throw new Error(j.error||'تعذر تنفيذ الطلب');return j}
+function choose(code){$('store-code').value=code;window.scrollTo({top:0,behavior:'smooth'})}
+async function loadTenants(){status('جارٍ تحميل العملاء...');try{const j=await api('/api/admin/tenants');$('tenants').innerHTML=(j.tenants||[]).map(t=>'<tr><td>'+esc(t.store_name)+'</td><td><b>'+esc(t.store_code)+'</b></td><td>'+esc(t.phone||'—')+'</td><td><span class="pill">'+esc(t.license_type||'TRIAL')+'</span><br>'+esc(t.subscription_expires_at||'')+'</td><td>'+Number(t.branch_count||0)+'</td><td>'+Number(t.max_branches||1)+'</td><td><button class="secondary" data-code="'+esc(t.store_code)+'">اختيار</button></td></tr>').join('')||'<tr><td colspan="7">لا يوجد عملاء بعد.</td></tr>';$('tenants').querySelectorAll('button[data-code]').forEach(b=>b.addEventListener('click',()=>choose(b.dataset.code)));status('تم تحميل '+(j.tenants||[]).length+' عميل.')}catch(e){status(e.message)}}
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+$('connect').onclick=()=>{if(!key()){status('أدخل مفتاح الإدارة أولاً.');return}sessionStorage.setItem('curt_admin_key',key());loadTenants()};
+$('refresh').onclick=loadTenants;
+$('forget').onclick=()=>{sessionStorage.removeItem('curt_admin_key');$('admin-key').value='';$('tenants').innerHTML='<tr><td colspan="7">تم مسح المفتاح من الجلسة.</td></tr>';status('')};
+$('save-license').onclick=async()=>{const type=$('license-type').value;const body={storeCode:$('store-code').value.trim(),licenseType:type,planCode:$('plan-code').value,maxBranches:Number($('max-branches').value||1)};if(type==='SUBSCRIPTION'){if(!$('expires-at').value){status('حدد تاريخ انتهاء الاشتراك.');return}body.expiresAt=new Date($('expires-at').value+'T23:59:59').toISOString()}try{status('جارٍ حفظ الترخيص...');const j=await api('/api/admin/license',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});status(j.message+' — '+j.licenseType+' — حتى '+j.maxBranches+' فرع');await loadTenants()}catch(e){status(e.message)}};
+const saved=sessionStorage.getItem('curt_admin_key');if(saved){$('admin-key').value=saved;loadTenants()}
+$('license-type').onchange=()=>{$('expires-at').disabled=$('license-type').value!=='SUBSCRIPTION'};
+$('expires-at').disabled=true;
+</script></body></html>
