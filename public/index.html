@@ -6599,6 +6599,67 @@
       showToast(`تم تحديث رصيد (${it.name}) بنجاح`, 'success');
     }
 
+    
+    // إدارة فروع الشركة: كل فرع له دفتر بيانات مستقل ومزامنة مستقلة.
+    async function openBranchesManager() {
+      const token = getTenantSessionToken();
+      const factory = getCleanFactoryId();
+      if (!token || !factory) { openTenantPortalModal('login'); return; }
+      const headers = { 'Authorization': 'Bearer ' + token, 'X-Tenant-Id': factory };
+      try {
+        const response = await fetch('/api/branches?factory=' + encodeURIComponent(factory), { headers, cache: 'no-store' });
+        const result = await response.json();
+        if (!response.ok || !result.ok) { showToast(result.error || 'تعذر تحميل الفروع', 'warning'); return; }
+        const current = result.currentBranch || 'main';
+        const choices = (result.branches || []).map(b => (b.branch_code === current ? '✓ ' : '') + b.branch_code + ' — ' + b.branch_name).join('\n');
+        const action = prompt('فروع الشركة الحالية:\n' + choices + '\n\nاكتب كود الفرع للتبديل، أو اكتب + لإضافة فرع جديد:');
+        if (action === null || !action.trim()) return;
+        if (action.trim() === '+') {
+          const branchName = prompt('اسم الفرع الجديد:');
+          if (!branchName || !branchName.trim()) return;
+          const branchCode = prompt('كود مختصر للفرع (إنجليزي أو أرقام):');
+          if (!branchCode || !branchCode.trim()) return;
+          const created = await fetch('/api/branches?factory=' + encodeURIComponent(factory), {
+            method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ branchName: branchName.trim(), branchCode: branchCode.trim() })
+          });
+          const data = await created.json();
+          if (!created.ok || !data.ok) { showToast(data.error || 'تعذر إنشاء الفرع', 'warning'); return; }
+          showToast('تم إنشاء الفرع. يمكنك التبديل إليه من إدارة الفروع.', 'success');
+          openBranchesManager();
+          return;
+        }
+        const requested = action.trim().split('—')[0].replace(/^✓\s*/, '').trim();
+        const branch = (result.branches || []).find(b => b.branch_code.toLowerCase() === requested.toLowerCase());
+        if (!branch) { showToast('كود الفرع غير موجود في القائمة.', 'warning'); return; }
+        if (branch.branch_code === current) return;
+        const switched = await fetch('/api/branches/switch?factory=' + encodeURIComponent(factory), {
+          method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ branchCode: branch.branch_code })
+        });
+        const data = await switched.json();
+        if (!switched.ok || !data.ok || !data.sessionToken) { showToast(data.error || 'تعذر التبديل للفرع', 'warning'); return; }
+        safeSetStorage('curt_tenant_session', data.sessionToken);
+        safeSetStorage('curt_active_branch', branch.branch_code);
+        showToast('جارٍ فتح فرع ' + branch.branch_name, 'success');
+        window.location.reload();
+      } catch (error) {
+        showToast('تعذر الاتصال بخدمة الفروع.', 'warning');
+      }
+    }
+
+    (function addBranchesShortcut() {
+      if (document.getElementById('curt-branches-shortcut')) return;
+      const button = document.createElement('button');
+      button.id = 'curt-branches-shortcut';
+      button.type = 'button';
+      button.textContent = 'الفروع';
+      button.title = 'إدارة فروع الشركة والتبديل بينها';
+      button.style.cssText = 'position:fixed;top:12px;left:12px;z-index:9998;padding:9px 15px;border-radius:999px;background:#047857;color:#fff;font:700 12px Cairo,Tahoma,sans-serif;box-shadow:0 4px 14px #0003';
+      button.addEventListener('click', openBranchesManager);
+      document.body.appendChild(button);
+    })();
+
 </script>
 </body>
 </html>
