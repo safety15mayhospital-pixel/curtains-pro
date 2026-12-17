@@ -1,4 +1,4 @@
-const CACHE_NAME = 'curtains-pro-cloud-v6.1';
+const CACHE_NAME = 'curtains-pro-cloud-v6.2';
 const FONT_CACHE_NAME = 'curtains-shop-fonts-v2';
 const ASSETS_TO_CACHE = [
   './',
