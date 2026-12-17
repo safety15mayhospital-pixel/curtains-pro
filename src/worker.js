@@ -147,32 +147,73 @@ async function api(request, env, url) {
   }
 
   if (path === '/api/tenants/register' && request.method === 'POST') {
-    let b; try { b = await bodyJson(request); } catch (e) { return json({ ok: false, error: e.message }, 400); }
+    let b;
+    try { b = await bodyJson(request); }
+    catch (e) { return json({ ok: false, error: e.message }, 400); }
+
     const storeName = String(b.storeName || '').trim();
     const ownerName = String(b.ownerName || '').trim();
     const phone = String(b.phone || '').trim();
     const code = cleanCode(b.storeCode || b.factoryCode || b.code);
     const pin = String(b.pin || '').trim();
-    if (!storeName || !ownerName || !code || pin.length < 4) return json({ ok: false, error: 'أدخل اسم المعرض واسم المالك والكود ورقم PIN لا يقل عن 4 خانات.' }, 400);
-    if (code.length < 3 || code === 'main') return json({ ok: false, error: 'كود المعرض يجب أن يكون 3 أحرف أو أرقام على الأقل، ولا يمكن أن يكون main.' }, 400);
-    const exists = await env.DB.prepare('SELECT id FROM tenants WHERE store_code=?').bind(code).first();
-    if (exists) return json({ ok: false, error: 'كود المعرض مستخدم بالفعل. اختر كوداً آخر.' }, 409);
-    const id = crypto.randomUUID();
-    const branchId = crypto.randomUUID();
-    const salt = randomHex(16);
-    const hash = await pinHash(pin, salt);
-    const now = new Date().toISOString();
-    const data = seedData(storeName);
+
+    if (!storeName || !ownerName || !code || pin.length < 4) {
+      return json({ ok: false, error: 'أدخل اسم المعرض واسم المالك والكود ورقم PIN لا يقل عن 4 خانات.' }, 400);
+    }
+    if (code.length < 3 || code === 'main') {
+      return json({ ok: false, error: 'كود المعرض يجب أن يكون 3 أحرف أو أرقام على الأقل، ولا يمكن أن يكون main.' }, 400);
+    }
+
+    let stage = 'check_code';
     try {
+      const exists = await env.DB.prepare('SELECT id FROM tenants WHERE store_code=?').bind(code).first();
+      if (exists) return json({ ok: false, error: 'كود المعرض مستخدم بالفعل. اختر كوداً آخر.', code: 'STORE_CODE_TAKEN' }, 409);
+
+      stage = 'secure_pin';
+      const id = crypto.randomUUID();
+      const branchId = crypto.randomUUID();
+      const salt = randomHex(16);
+      const hash = await pinHash(pin, salt);
+      const now = new Date().toISOString();
+      const data = seedData(storeName);
+
+      stage = 'save_records';
       await env.DB.batch([
         env.DB.prepare('INSERT INTO tenants(id,store_code,store_name,owner_name,phone,pin_salt,pin_hash,status,trial_started_at,trial_days,created_at) VALUES(?,?,?,?,?,?,?,\'ACTIVE\',?,3,?)').bind(id,code,storeName,ownerName,phone,salt,hash,now,now),
         env.DB.prepare('INSERT INTO tenant_data(tenant_id,data_json,revision,updated_at) VALUES(?,?,1,?)').bind(id,JSON.stringify(data),now),
         env.DB.prepare("INSERT INTO branches(id,tenant_id,branch_code,branch_name,status,is_main,created_at) VALUES(?,?, 'main', ?, 'ACTIVE', 1, ?)").bind(branchId,id,storeName,now),
         env.DB.prepare('INSERT INTO branch_data(tenant_id,branch_id,data_json,revision,updated_at) VALUES(?,?,?,1,?)').bind(id,branchId,JSON.stringify(data),now)
       ]);
-    } catch (_) { return json({ ok: false, error: 'تعذر إنشاء الحساب. قد يكون الكود مستخدماً.' }, 409); }
-    const session = await issueSession(env, id);
-    return json({ ok: true, ...{ sessionToken: session.token, expiresIn: session.expiresIn, storeCode: code, factoryCode: code, storeName, ownerName, status: 'ACTIVE' }, tenant: { storeCode: code, factoryCode: code, storeName, ownerName }, message: 'تم إنشاء حساب المعرض بنجاح.' });
+
+      stage = 'create_session';
+      const session = await issueSession(env, id, branchId);
+      return json({
+        ok: true,
+        sessionToken: session.token,
+        expiresIn: session.expiresIn,
+        storeCode: code,
+        factoryCode: code,
+        storeName,
+        ownerName,
+        status: 'ACTIVE',
+        tenant: { storeCode: code, factoryCode: code, storeName, ownerName },
+        message: 'تم إنشاء حساب المعرض بنجاح.'
+      });
+    } catch (error) {
+      console.error('[tenant-register] failed at stage:', stage, 'error:', error?.message || error);
+      const messages = {
+        check_code: 'تعذر التحقق من كود المعرض في قاعدة البيانات.',
+        secure_pin: 'تعذر تجهيز رقم PIN الآمن. حاول مرة أخرى.',
+        save_records: 'تعذر حفظ بيانات المعرض والفـرع الرئيسي. لم يتم تأكيد إنشاء الحساب.',
+        create_session: 'تم حفظ المعرض لكن تعذر إنشاء جلسة الدخول. حاول تسجيل الدخول بكود المعرض ورقم PIN.'
+      };
+      return json({
+        ok: false,
+        error: messages[stage] || 'تعذر إنشاء المعرض. حاول مرة أخرى.',
+        code: 'REGISTER_' + stage.toUpperCase(),
+        stage
+      }, 500);
+    }
   }
 
   if (path === '/api/tenants/login' && request.method === 'POST') {
