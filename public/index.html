@@ -5860,17 +5860,22 @@
       const pill = document.getElementById('license-pill');
       if (licenseInfo.isActivated) {
         banner.classList.add('hidden');
-        pill.textContent = 'Pro مُفعل مدى الحياة 👑';
+        if (licenseInfo.licenseType === 'SUBSCRIPTION') {
+          const expiry = licenseInfo.subscriptionExpiresAt ? new Date(licenseInfo.subscriptionExpiresAt).toLocaleDateString('ar-EG') : '';
+          pill.textContent = 'اشتراك فعال حتى ' + expiry;
+        } else {
+          pill.textContent = 'Pro مُفعل مدى الحياة 👑';
+        }
         pill.className = 'hidden sm:inline-flex badge-pill bg-emerald-500/15 text-emerald-500 border border-emerald-500/30';
       } else if (licenseInfo.isLocked) {
         banner.classList.remove('hidden', 'bg-amber-500/15', 'border-amber-500/30', 'text-amber-500', 'dark:text-amber-300');
         banner.classList.add('bg-rose-500/15', 'border-rose-500/30', 'text-rose-500');
-        bText.textContent = `انتهت الفترة التجريبية (3 أيام) لهذا الحساب [${licenseInfo.machineCode}] — للتفعيل تواصل على 01011050361`;
+        bText.textContent = `انتهى الترخيص لهذا الحساب [${licenseInfo.machineCode}] — يرجى تجديد الاشتراك أو التواصل مع إدارة البرنامج.`;
         pill.textContent = 'منتهي الترخيص 🔒';
         pill.className = 'hidden sm:inline-flex badge-pill bg-rose-500/15 text-rose-500 border border-rose-500/30';
       } else {
         banner.classList.remove('hidden');
-        bText.textContent = `النسخة التجريبية (3 أيام): متبقي ${licenseInfo.remainingDays} يوم — للتفعيل: 01011050361`;
+        bText.textContent = `النسخة التجريبية: متبقي ${licenseInfo.remainingDays} يوم — للتفعيل تواصل مع إدارة البرنامج.`;
         pill.textContent = `تجريبي (${licenseInfo.remainingDays} يوم)`;
         pill.className = 'hidden sm:inline-flex badge-pill bg-amber-500/15 text-amber-500 border border-amber-500/30';
       }
@@ -5879,9 +5884,9 @@
     function openLicenseModal() {
       if (licenseInfo) {
         document.getElementById('lic-machine-code').textContent = licenseInfo.machineCode || 'GARM-LOCAL';
-        document.getElementById('lic-status-desc').textContent = licenseInfo.isActivated
-          ? 'هذا البرنامج / الحساب مفعل رسمياً مدى الحياة على هذا الجهاز.'
-          : `النسخة التجريبية نشطة (متبقي ${licenseInfo.remainingDays} أيام من إجمالي 3 أيام).`;
+        document.getElementById('lic-status-desc').textContent = licenseInfo.licenseType === 'SUBSCRIPTION'
+          ? 'الاشتراك فعال حتى ' + new Date(licenseInfo.subscriptionExpiresAt).toLocaleDateString('ar-EG')
+          : (licenseInfo.isActivated ? 'هذا البرنامج / الحساب مفعل رسمياً مدى الحياة.' : `النسخة التجريبية نشطة (متبقي ${licenseInfo.remainingDays} أيام).`);
       }
       document.getElementById('modal-license').classList.remove('hidden');
     }
