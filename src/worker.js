@@ -52,29 +52,42 @@ async function currentTenant(request, env) {
   if (!token || token.length < 32) return null;
   const hash = await sha256(token);
   const now = Math.floor(Date.now() / 1000);
-  const row = await env.DB.prepare(`SELECT t.id, t.store_code, t.store_name, t.owner_name, t.status
+  const row = await env.DB.prepare(`SELECT t.id, t.store_code, t.store_name, t.owner_name, t.status,
+      b.id AS branch_id, b.branch_code, b.branch_name
     FROM sessions s JOIN tenants t ON t.id=s.tenant_id
-    WHERE s.token_hash=? AND s.expires_at>? AND t.status='ACTIVE'`).bind(hash, now).first();
+    JOIN branches b ON b.id=s.branch_id AND b.tenant_id=t.id
+    WHERE s.token_hash=? AND s.expires_at>? AND t.status='ACTIVE' AND b.status='ACTIVE'`).bind(hash, now).first();
   if (!row) return null;
-  const requestedCode = cleanCode(new URL(request.url).searchParams.get('factory') || new URL(request.url).searchParams.get('shop') || '');
+  const requestUrl = new URL(request.url);
+  const requestedCode = cleanCode(requestUrl.searchParams.get('factory') || requestUrl.searchParams.get('shop') || '');
+  const requestedBranch = cleanCode(requestUrl.searchParams.get('branch') || '');
   if (requestedCode && requestedCode !== row.store_code) return null;
+  if (requestedBranch && requestedBranch !== row.branch_code) return null;
   return row;
 }
 function licenseFor(tenant) {
   const started = Date.parse(tenant.trial_started_at || tenant.created_at || new Date().toISOString());
   const days = Number(tenant.trial_days || 3);
   const elapsed = Math.floor((Date.now() - started) / 86400000);
-  const remaining = tenant.activated_at ? -1 : Math.max(0, days - elapsed);
-  const activated = Boolean(tenant.activated_at);
+  const type = String(tenant.license_type || (tenant.activated_at ? 'LIFETIME' : 'TRIAL')).toUpperCase();
+  const subscriptionExpiry = tenant.subscription_expires_at ? Date.parse(tenant.subscription_expires_at) : 0;
+  const lifetime = type === 'LIFETIME' || Boolean(tenant.activated_at);
+  const subscriptionActive = type === 'SUBSCRIPTION' && subscriptionExpiry > Date.now();
+  const remaining = lifetime ? -1 : (subscriptionActive ? Math.ceil((subscriptionExpiry - Date.now()) / 86400000) : Math.max(0, days - elapsed));
+  const activated = lifetime || subscriptionActive;
   return {
     machineCode: 'CLOUD-' + String(tenant.store_code || '').toUpperCase(),
-    status: activated ? 'ACTIVATED' : (remaining > 0 ? 'TRIAL' : 'EXPIRED'),
+    status: lifetime ? 'LIFETIME' : (subscriptionActive ? 'SUBSCRIPTION' : (remaining > 0 ? 'TRIAL' : 'EXPIRED')),
+    licenseType: lifetime ? 'LIFETIME' : type,
+    planCode: tenant.plan_code || 'starter',
+    maxBranches: Number(tenant.max_branches || 1),
+    subscriptionExpiresAt: tenant.subscription_expires_at || null,
     isActivated: activated,
     isLocked: !activated && remaining <= 0,
     remainingDays: remaining,
     totalDays: days,
     firstRunDate: tenant.trial_started_at,
-    expiryDate: new Date(started + days * 86400000).toISOString()
+    expiryDate: lifetime ? null : (subscriptionActive ? tenant.subscription_expires_at : new Date(started + days * 86400000).toISOString())
   };
 }
 async function verifyCloudActivation(code, entered, secret) {
@@ -86,13 +99,18 @@ async function verifyCloudActivation(code, entered, secret) {
   return String(entered).trim().toUpperCase() === expected;
 }
 
-async function issueSession(env, tenantId) {
+async function issueSession(env, tenantId, branchId = null) {
+  if (!branchId) {
+    const main = await env.DB.prepare('SELECT id FROM branches WHERE tenant_id=? AND is_main=1 AND status=\'ACTIVE\'').bind(tenantId).first();
+    if (!main) throw new Error('Main branch not found');
+    branchId = main.id;
+  }
   const token = randomHex(32);
   const tokenHash = await sha256(token);
   const now = Math.floor(Date.now() / 1000);
   const ttl = Number(env.SESSION_TTL_SECONDS || SESSION_TTL);
-  await env.DB.prepare('INSERT INTO sessions(token_hash,tenant_id,expires_at,created_at) VALUES(?,?,?,?)')
-    .bind(tokenHash, tenantId, now + ttl, new Date().toISOString()).run();
+  await env.DB.prepare('INSERT INTO sessions(token_hash,tenant_id,branch_id,expires_at,created_at) VALUES(?,?,?,?,?)')
+    .bind(tokenHash, tenantId, branchId, now + ttl, new Date().toISOString()).run();
   return { token, expiresIn: ttl * 1000 };
 }
 async function api(request, env, url) {
@@ -103,7 +121,7 @@ async function api(request, env, url) {
 
   if (path === '/api/license' && request.method === 'GET') {
     const code = cleanCode(url.searchParams.get('factory') || url.searchParams.get('shop') || '');
-    const tenant = code ? await env.DB.prepare('SELECT store_code,trial_started_at,trial_days,activated_at,created_at FROM tenants WHERE store_code=? AND status=\'ACTIVE\'').bind(code).first() : null;
+    const tenant = code ? await env.DB.prepare('SELECT store_code,trial_started_at,trial_days,activated_at,created_at,license_type,plan_code,subscription_expires_at,max_branches FROM tenants WHERE store_code=? AND status=\'ACTIVE\'').bind(code).first() : null;
     if (!tenant) return json({ success: false, error: 'حساب المعرض غير موجود.' }, 404);
     return json({ success: true, license: licenseFor(tenant) });
   }
@@ -111,12 +129,12 @@ async function api(request, env, url) {
   if (path === '/api/activate' && request.method === 'POST') {
     const b = await bodyJson(request).catch(() => ({}));
     const code = cleanCode(b.factoryId || url.searchParams.get('factory') || '');
-    const tenant = code ? await env.DB.prepare('SELECT id,store_code,trial_started_at,trial_days,activated_at,created_at FROM tenants WHERE store_code=? AND status=\'ACTIVE\'').bind(code).first() : null;
+    const tenant = code ? await env.DB.prepare('SELECT id,store_code,trial_started_at,trial_days,activated_at,created_at,license_type,plan_code,subscription_expires_at,max_branches FROM tenants WHERE store_code=? AND status=\'ACTIVE\'').bind(code).first() : null;
     if (!tenant) return json({ success: false, error: 'حساب المعرض غير موجود.' }, 404);
     if (tenant.activated_at) return json({ success: true, message: 'الحساب مفعل بالفعل.', license: licenseFor(tenant) });
     if (!await verifyCloudActivation(code, b.activationKey, env.ACTIVATION_SECRET)) return json({ success: false, error: 'مفتاح التفعيل غير صحيح.' }, 400);
     const now = new Date().toISOString();
-    await env.DB.prepare('UPDATE tenants SET activated_at=? WHERE id=?').bind(now,tenant.id).run();
+    await env.DB.prepare("UPDATE tenants SET activated_at=?,license_type='LIFETIME' WHERE id=?").bind(now,tenant.id).run();
     tenant.activated_at = now;
     return json({ success: true, message: 'تم تفعيل الحساب سحابياً بنجاح.', license: licenseFor(tenant) });
   }
@@ -140,6 +158,7 @@ async function api(request, env, url) {
     const exists = await env.DB.prepare('SELECT id FROM tenants WHERE store_code=?').bind(code).first();
     if (exists) return json({ ok: false, error: 'كود المعرض مستخدم بالفعل. اختر كوداً آخر.' }, 409);
     const id = crypto.randomUUID();
+    const branchId = crypto.randomUUID();
     const salt = randomHex(16);
     const hash = await pinHash(pin, salt);
     const now = new Date().toISOString();
@@ -147,7 +166,9 @@ async function api(request, env, url) {
     try {
       await env.DB.batch([
         env.DB.prepare('INSERT INTO tenants(id,store_code,store_name,owner_name,phone,pin_salt,pin_hash,status,trial_started_at,trial_days,created_at) VALUES(?,?,?,?,?,?,?,\'ACTIVE\',?,3,?)').bind(id,code,storeName,ownerName,phone,salt,hash,now,now),
-        env.DB.prepare('INSERT INTO tenant_data(tenant_id,data_json,revision,updated_at) VALUES(?,?,1,?)').bind(id,JSON.stringify(data),now)
+        env.DB.prepare('INSERT INTO tenant_data(tenant_id,data_json,revision,updated_at) VALUES(?,?,1,?)').bind(id,JSON.stringify(data),now),
+        env.DB.prepare("INSERT INTO branches(id,tenant_id,branch_code,branch_name,status,is_main,created_at) VALUES(?,?, 'main', ?, 'ACTIVE', 1, ?)").bind(branchId,id,storeName,now),
+        env.DB.prepare('INSERT INTO branch_data(tenant_id,branch_id,data_json,revision,updated_at) VALUES(?,?,?,1,?)').bind(id,branchId,JSON.stringify(data),now)
       ]);
     } catch (_) { return json({ ok: false, error: 'تعذر إنشاء الحساب. قد يكون الكود مستخدماً.' }, 409); }
     const session = await issueSession(env, id);
@@ -185,15 +206,15 @@ async function api(request, env, url) {
   if (path === '/api/data' && request.method === 'GET') {
     const tenant = await currentTenant(request, env);
     if (!tenant) return json({ success: false, error: 'جلسة الدخول غير صالحة أو انتهت. سجل الدخول مرة أخرى.' }, 401);
-    const row = await env.DB.prepare('SELECT data_json,revision,updated_at FROM tenant_data WHERE tenant_id=?').bind(tenant.id).first();
+    const row = await env.DB.prepare('SELECT data_json,revision,updated_at FROM branch_data WHERE tenant_id=? AND branch_id=?').bind(tenant.id,tenant.branch_id).first();
     if (!row) return json({ success: false, error: 'لم يتم العثور على بيانات المعرض.' }, 404);
     const etag = `"${await sha256(row.revision + ':' + row.data_json)}"`;
     if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'no-cache' } });
     let data; try { data = JSON.parse(row.data_json); } catch (_) { return json({ success: false, error: 'بيانات المعرض تالفة.' }, 500); }
     data._rev = row.revision;
-    const licenseRow = await env.DB.prepare('SELECT store_code,trial_started_at,trial_days,activated_at,created_at FROM tenants WHERE id=?').bind(tenant.id).first();
+    const licenseRow = await env.DB.prepare('SELECT store_code,trial_started_at,trial_days,activated_at,created_at,license_type,plan_code,subscription_expires_at,max_branches FROM tenants WHERE id=?').bind(tenant.id).first();
     const license = licenseFor(licenseRow);
-    return json({ success: true, factoryId: tenant.store_code, license, data }, 200, { ETag: etag });
+    return json({ success: true, factoryId: tenant.store_code, branch: { code: tenant.branch_code, name: tenant.branch_name }, license, data }, 200, { ETag: etag });
   }
 
   if (path === '/api/save' && request.method === 'POST') {
@@ -201,10 +222,10 @@ async function api(request, env, url) {
     if (!tenant) return json({ success: false, error: 'جلسة الدخول غير صالحة أو انتهت.' }, 401);
     let data; try { data = await bodyJson(request); } catch (e) { return json({ success: false, error: e.message }, 400); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) return json({ success: false, error: 'صيغة البيانات غير صالحة.' }, 400);
-    const licenseRow = await env.DB.prepare('SELECT store_code,trial_started_at,trial_days,activated_at,created_at FROM tenants WHERE id=?').bind(tenant.id).first();
+    const licenseRow = await env.DB.prepare('SELECT store_code,trial_started_at,trial_days,activated_at,created_at,license_type,plan_code,subscription_expires_at,max_branches FROM tenants WHERE id=?').bind(tenant.id).first();
     const license = licenseFor(licenseRow);
     if (license.isLocked) return json({ success: false, isLocked: true, license, error: 'انتهت الفترة التجريبية. أدخل مفتاح التفعيل للمتابعة.' }, 403);
-    const current = await env.DB.prepare('SELECT revision,data_json FROM tenant_data WHERE tenant_id=?').bind(tenant.id).first();
+    const current = await env.DB.prepare('SELECT revision,data_json FROM branch_data WHERE tenant_id=? AND branch_id=?').bind(tenant.id,tenant.branch_id).first();
     if (!current) return json({ success: false, error: 'بيانات المعرض غير موجودة.' }, 404);
     const baseRev = Number(request.headers.get('X-Base-Rev') || data._rev || 0);
     if (baseRev && baseRev < current.revision) {
@@ -213,11 +234,11 @@ async function api(request, env, url) {
     const nextRev = current.revision + 1;
     data._rev = nextRev;
     const now = new Date().toISOString();
-    const result = await env.DB.prepare('UPDATE tenant_data SET data_json=?,revision=?,updated_at=? WHERE tenant_id=? AND revision=?')
-      .bind(JSON.stringify(data), nextRev, now, tenant.id, current.revision).run();
+    const result = await env.DB.prepare('UPDATE branch_data SET data_json=?,revision=?,updated_at=? WHERE tenant_id=? AND branch_id=? AND revision=?')
+      .bind(JSON.stringify(data), nextRev, now, tenant.id, tenant.branch_id, current.revision).run();
     if (!result.success || result.meta.changes !== 1) return json({ success: false, conflict: true, error: 'تم تعديل البيانات من جهاز آخر؛ أعد المزامنة.' }, 409);
     const backupName = 'backup_' + now.slice(0, 10) + '.json';
-    await env.DB.prepare('INSERT OR REPLACE INTO backups(tenant_id,revision,backup_name,data_json,created_at) VALUES(?,?,?,?,?)').bind(tenant.id,nextRev,backupName,JSON.stringify(data),now).run();
+    await env.DB.prepare('INSERT OR REPLACE INTO backups(tenant_id,branch_id,revision,backup_name,data_json,created_at) VALUES(?,?,?,?,?,?)').bind(tenant.id,tenant.branch_id,nextRev,backupName,JSON.stringify(data),now).run();
     return json({ success: true, factoryId: tenant.store_code, rev: nextRev, timestamp: now, message: 'تم حفظ البيانات ومزامنتها.' });
   }
 
@@ -227,11 +248,11 @@ async function api(request, env, url) {
     const downloadName = url.searchParams.get('download');
     if (downloadName) {
       if (!/^backup_[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$/.test(downloadName)) return json({ success: false, error: 'اسم النسخة غير صالح.' }, 400);
-      const row = await env.DB.prepare('SELECT data_json FROM backups WHERE backup_name=? AND tenant_id=? ORDER BY created_at DESC LIMIT 1').bind(downloadName,tenant.id).first();
+      const row = await env.DB.prepare('SELECT data_json FROM backups WHERE backup_name=? AND tenant_id=? AND branch_id=? ORDER BY created_at DESC LIMIT 1').bind(downloadName,tenant.id,tenant.branch_id).first();
       if (!row) return json({ success: false, error: 'النسخة الاحتياطية غير موجودة.' }, 404);
       return new Response(row.data_json, { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename=\"${downloadName}\"`, 'Cache-Control': 'no-store' } });
     }
-    const rows = await env.DB.prepare('SELECT backup_name,MAX(LENGTH(data_json)) AS size_bytes,MAX(created_at) AS modified_at FROM backups WHERE tenant_id=? GROUP BY backup_name ORDER BY modified_at DESC LIMIT 30').bind(tenant.id).all();
+    const rows = await env.DB.prepare('SELECT backup_name,MAX(LENGTH(data_json)) AS size_bytes,MAX(created_at) AS modified_at FROM backups WHERE tenant_id=? AND branch_id=? GROUP BY backup_name ORDER BY modified_at DESC LIMIT 30').bind(tenant.id,tenant.branch_id).all();
     return json({ success: true, backups: (rows.results || []).map(r => ({ name: r.backup_name, sizeKB: Math.max(1, Math.round((r.size_bytes || 0) / 1024)), modifiedAt: r.modified_at })) });
   }
 
@@ -239,10 +260,10 @@ async function api(request, env, url) {
     const tenant = await currentTenant(request, env);
     if (!tenant) return json({ ok: false, error: 'جلسة الدخول غير صالحة.' }, 401);
     let b; try { b = await bodyJson(request); } catch (e) { return json({ ok: false, error: e.message }, 400); }
-    const licenseRow = await env.DB.prepare('SELECT store_code,trial_started_at,trial_days,activated_at,created_at FROM tenants WHERE id=?').bind(tenant.id).first();
+    const licenseRow = await env.DB.prepare('SELECT store_code,trial_started_at,trial_days,activated_at,created_at,license_type,plan_code,subscription_expires_at,max_branches FROM tenants WHERE id=?').bind(tenant.id).first();
     const license = licenseFor(licenseRow);
     if (license.isLocked) return json({ ok: false, isLocked: true, license, error: 'انتهت الفترة التجريبية. أدخل مفتاح التفعيل للمتابعة.' }, 403);
-    const row = await env.DB.prepare('SELECT data_json,revision FROM tenant_data WHERE tenant_id=?').bind(tenant.id).first();
+    const row = await env.DB.prepare('SELECT data_json,revision FROM branch_data WHERE tenant_id=? AND branch_id=?').bind(tenant.id,tenant.branch_id).first();
     if (!row) return json({ ok: false, error: 'بيانات المعرض غير موجودة.' }, 404);
     let data = JSON.parse(row.data_json);
     if (b.fullFactory) {
@@ -254,7 +275,7 @@ async function api(request, env, url) {
       data.treasury = { cashBalance: 0, vodafoneCash: 0, instapay: 0, bankBalance: 0 };
     }
     const rev = Number(row.revision) + 1; data._rev = rev;
-    await env.DB.prepare('UPDATE tenant_data SET data_json=?,revision=?,updated_at=? WHERE tenant_id=?').bind(JSON.stringify(data),rev,new Date().toISOString(),tenant.id).run();
+    await env.DB.prepare('UPDATE branch_data SET data_json=?,revision=?,updated_at=? WHERE tenant_id=? AND branch_id=?').bind(JSON.stringify(data),rev,new Date().toISOString(),tenant.id,tenant.branch_id).run();
     return json({ ok: true, db: data, success: true, rev });
   }
 
