@@ -7,7 +7,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "db:create": "wrangler d1 create curtains-pro-db",
-    "db:migrate": "wrangler d1 migrations apply curtains-pro-db --remote"
+    "db:migrate": "wrangler d1 migrations apply curtains-pro-db --remote",
+    "test": "node tests/sync-revision-guard.test.cjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

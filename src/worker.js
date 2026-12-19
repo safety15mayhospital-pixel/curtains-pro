@@ -341,9 +341,18 @@ async function api(request, env, url) {
     if (license.isLocked) return json({ success: false, isLocked: true, license, error: 'انتهت الفترة التجريبية. أدخل مفتاح التفعيل للمتابعة.' }, 403);
     const current = await env.DB.prepare('SELECT revision,data_json FROM branch_data WHERE tenant_id=? AND branch_id=?').bind(tenant.id,tenant.branch_id).first();
     if (!current) return json({ success: false, error: 'بيانات المعرض غير موجودة.' }, 404);
-    const baseRev = Number(request.headers.get('X-Base-Rev') || data._rev || 0);
-    if (baseRev && baseRev < current.revision) {
-      return json({ success: false, conflict: true, rev: current.revision, error: 'هناك تعديلات أحدث على جهاز آخر. قم بالمزامنة ثم أعد المحاولة.' }, 409);
+    const rawBaseRev = request.headers.get('X-Base-Rev');
+    const baseRev = Number(rawBaseRev == null || rawBaseRev === '' ? data._rev : rawBaseRev);
+    // A full-database snapshot must always carry the exact revision it was
+    // based on. Missing/zero/invalid revisions must never bypass concurrency
+    // protection and overwrite a newer branch snapshot.
+    if (!Number.isSafeInteger(baseRev) || baseRev < 1 || baseRev !== Number(current.revision)) {
+      return json({
+        success: false,
+        conflict: true,
+        rev: Number(current.revision),
+        error: 'نسخة البيانات المحلية قديمة أو رقم المراجعة غير صالح. احتفظنا بالتعديلات المحلية؛ حدّث البيانات قبل إعادة المحاولة.'
+      }, 409);
     }
     const nextRev = current.revision + 1;
     data._rev = nextRev;
