@@ -16,6 +16,6 @@ database_id = "78424726-da72-4f2b-a244-d2589535eb8a"
 migrations_dir = "migrations"
 
 [vars]
-APP_NAME = "Ø¨Ø±Ù†Ø§Ù…Ø¬ Ø§Ù„Ø³ØªØ§Ø¦Ø± Ø§Ù„Ø°ÙƒÙŠ"
+APP_NAME = "برنامج الستائر الذكي"
 SESSION_TTL_SECONDS = "43200"
 
